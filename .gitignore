@@ -1,0 +1,14 @@
+# Python bytecode and local caches
+__pycache__/
+*.py[cod]
+
+# PyInstaller intermediate and default output directories
+build/
+build_release/
+dist/
+
+# Keep the current packaged release, but do not track legacy executables.
+/*.exe
+/dist_release/*
+!/dist_release/
+!/dist_release/extract_epub_images.exe
