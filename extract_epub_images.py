@@ -1,3 +1,4 @@
+import ctypes
 import json
 import posixpath
 import socket
@@ -9,6 +10,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import Tk, filedialog, Button, Label, messagebox, ttk
+from ctypes import wintypes
 
 from bs4 import BeautifulSoup
 from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE, epub
@@ -16,6 +18,24 @@ from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE, epub
 
 INSTANCE_HOST = "127.0.0.1"
 INSTANCE_PORT = 49218
+FO_DELETE = 3
+FOF_SILENT = 0x0004
+FOF_NOCONFIRMATION = 0x0010
+FOF_ALLOWUNDO = 0x0040
+FOF_NOERRORUI = 0x0400
+
+
+class SHFILEOPSTRUCTW(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("wFunc", wintypes.UINT),
+        ("pFrom", wintypes.LPCWSTR),
+        ("pTo", wintypes.LPCWSTR),
+        ("fFlags", ctypes.c_ushort),
+        ("fAnyOperationsAborted", wintypes.BOOL),
+        ("hNameMappings", ctypes.c_void_p),
+        ("lpszProgressTitle", wintypes.LPCWSTR),
+    ]
 
 
 @dataclass
@@ -23,6 +43,7 @@ class ExtractionResult:
     epub_path: str
     output_cbz_path: str
     image_count: int
+    recycle_error: str | None = None
 
 
 def normalize_book_path(path: str) -> str:
@@ -123,6 +144,22 @@ def write_cbz(output_cbz_path, ordered_paths, image_by_path):
                 zipf.write(file_path, arcname=file_path.name)
 
 
+def move_to_recycle_bin(file_path):
+    """Move a file to the Windows Recycle Bin instead of permanently deleting it."""
+    source_path = str(Path(file_path).resolve()) + "\0\0"
+    operation = SHFILEOPSTRUCTW(
+        wFunc=FO_DELETE,
+        pFrom=source_path,
+        fFlags=FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI,
+    )
+    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
+
+    if result != 0:
+        raise OSError(result, "無法將 EPUB 移至資源回收筒")
+    if operation.fAnyOperationsAborted:
+        raise OSError("將 EPUB 移至資源回收筒的操作已取消")
+
+
 def extract_images_from_epub(epub_path, output_cbz_path):
     print(f"開始處理 EPUB: {epub_path}")
     book = epub.read_epub(epub_path)
@@ -136,12 +173,20 @@ def extract_images_from_epub(epub_path, output_cbz_path):
 
     write_cbz(output_cbz_path, ordered_paths, image_by_path)
 
+    recycle_error = None
+    try:
+        move_to_recycle_bin(epub_path)
+    except OSError as exc:
+        recycle_error = str(exc)
+        print(f"無法將原始 EPUB 移至資源回收筒: {recycle_error}")
+
     print(f"總共儲存 {len(ordered_paths)} 張圖片到 CBZ: {output_cbz_path}")
     print("-" * 40)
     return ExtractionResult(
         epub_path=epub_path,
         output_cbz_path=output_cbz_path,
         image_count=len(ordered_paths),
+        recycle_error=recycle_error,
     )
 
 
@@ -284,7 +329,10 @@ def format_batch_summary(successes, failures):
         lines.append("成功清單：")
         for result in successes:
             book_name = Path(result.epub_path).stem
-            lines.append(f"- {book_name}: {result.image_count} 張")
+            line = f"- {book_name}: {result.image_count} 張"
+            if result.recycle_error:
+                line += f"（EPUB 未移至資源回收筒：{result.recycle_error}）"
+            lines.append(line)
 
     if failures:
         lines.append("")
